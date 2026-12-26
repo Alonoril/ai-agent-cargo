@@ -26,7 +26,12 @@ fn doctor(home: &Path) -> Result<u8> {
         ),
         (
             "Rust via ~/.cargo/bin/cargo",
-            executable(&home.join(".cargo/bin/cargo")),
+            ["cargo", "rustc"].iter().all(|name| {
+                Command::new(home.join(".cargo/bin").join(name))
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            }),
         ),
         ("rtk on PATH", lookup("rtk").is_some()),
         ("config.toml and pool", App::load().is_ok()),
@@ -108,10 +113,7 @@ pub(super) fn dispatch() -> Result<u8> {
                     .map(code);
             }
             Some(op @ ("doctor" | "setup" | "uninstall")) => {
-                let home = PathBuf::from(env::var_os("HOME").ok_or(Error::other("missing HOME"))?);
-                if !home.is_absolute() {
-                    return Err(Error::other("HOME must be absolute"));
-                }
+                let home = home_dir()?;
                 if op == "doctor" {
                     return doctor(&home);
                 }

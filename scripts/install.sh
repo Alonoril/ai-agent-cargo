@@ -24,10 +24,18 @@ install_agent_cargo() (
     }
     chmod 755 "$name"
     "./$name" --version
-    "./$name" setup
     dest="$HOME/.local/bin/agent-cargo"
     [[ ! -d "$dest" ]] || exit 1
+    if [[ -e "$dest" || -L "$dest" ]]; then cp -pP "$dest" "$work/previous"; fi
     mv -f "$name" "$dest"
+    if ! "$dest" setup; then
+        if [[ -e "$work/previous" || -L "$work/previous" ]]; then
+            mv -f "$work/previous" "$dest"
+        else
+            rm -f "$dest"
+        fi
+        exit 1
+    fi
     "$dest" doctor || echo 'See diagnostics above. The runner is installed.' >&2
 )
 install_agent_cargo

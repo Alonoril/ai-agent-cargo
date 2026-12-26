@@ -42,3 +42,14 @@ test ! -e "$ac"
 test ! -L "$HOME/.local/share/agent-cargo/bin/cargo"
 grep -q 'local settings' "$cfg"
 test "$(cat "$HOME/.codex/AGENTS.md")" = "Keep me"
+mkdir -p "$HOME/.gemini"
+echo '<!-- agent-cargo:start -->' > "$HOME/.gemini/GEMINI.md"
+(cd "$sandbox"; shasum -a 256 agent-cargo-* > SHA256SUMS)
+if bash scripts/install.sh; then exit 1; fi
+test ! -e "$ac"
+test ! -L "$HOME/.local/share/agent-cargo/bin/cargo"
+test "$(cat "$HOME/.codex/AGENTS.md")" = "Keep me"
+rm "$HOME/.gemini/GEMINI.md"
+ln "$HOME/.codex/AGENTS.md" "$HOME/.gemini/GEMINI.md"
+if bash scripts/install.sh; then exit 1; fi
+test "$(cat "$HOME/.codex/AGENTS.md")" = "Keep me"

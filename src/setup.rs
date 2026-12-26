@@ -32,11 +32,12 @@ fn block(agent: &str) -> String {
 "#
     )
 }
-fn edit(path: &Path, agent: &str, remove: bool) -> Result<()> {
-    if !path.try_exists()? {
-        return Ok(());
-    }
-    let path = path.canonicalize()?;
+struct Edit {
+    path: PathBuf,
+    original: String,
+    next: String,
+}
+fn plan(path: PathBuf, agent: &str, remove: bool) -> Result<Option<Edit>> {
     let original = fs::read_to_string(&path)?;
     let mut next = original.clone();
     let replacement = if remove { String::new() } else { block(agent) };
@@ -56,7 +57,7 @@ fn edit(path: &Path, agent: &str, remove: bool) -> Result<()> {
                 &replacement,
             );
         }
-        (0, 0) if remove => return Ok(()),
+        (0, 0) if remove => return Ok(None),
         (0, 0) => {
             // Migrate only the exact pre-release rules installed by this tool.
             if let Some(old) = legacy(agent).filter(|old| original.contains(old)) {
@@ -75,21 +76,57 @@ fn edit(path: &Path, agent: &str, remove: bool) -> Result<()> {
             )));
         }
     }
-    if original != next {
-        let backup = path.with_extension(format!("md.agent-cargo-{}.bak", id()));
+    Ok((original != next).then_some(Edit {
+        path,
+        original,
+        next,
+    }))
+}
+fn plans(home: &Path, remove: bool) -> Result<Vec<Edit>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut changes = Vec::new();
+    for (name, agent) in FILES {
+        let path = home.join(name);
+        if !path.try_exists()? {
+            continue;
+        }
+        let m = path.metadata()?;
+        if !m.is_file() || !seen.insert((m.dev(), m.ino())) {
+            return Err(Error::other(format!(
+                "expected distinct regular rule files: {}",
+                path.display()
+            )));
+        }
+        if let Some(change) = plan(path.canonicalize()?, agent, remove)? {
+            changes.push(change)
+        }
+    }
+    Ok(changes)
+}
+fn apply(changes: &[Edit]) -> Result<()> {
+    for c in changes {
+        let backup = c
+            .path
+            .with_extension(format!("md.agent-cargo-{}.bak", id()));
         let mut f = OpenOptions::new()
             .create_new(true)
             .write(true)
             .mode(0o600)
             .open(&backup)?;
-        f.write_all(original.as_bytes())?;
+        f.write_all(c.original.as_bytes())?;
         f.sync_all()?;
-        // Keep existing hard links to shared instruction files intact.
-        if let Err(e) = fs::write(&path, next) {
-            let _ = fs::write(&path, original);
+        println!("Backup {}", backup.display());
+    }
+    for (index, c) in changes.iter().enumerate() {
+        // Preserve existing hard links to shared instruction files.
+        if let Err(e) = fs::write(&c.path, &c.next) {
+            for old in &changes[..=index] {
+                if let Err(err) = fs::write(&old.path, &old.original) {
+                    eprintln!("restore {} from backup: {err}", old.path.display())
+                }
+            }
             return Err(e);
         }
-        println!("Updated {} (backup {})", path.display(), backup.display());
     }
     Ok(())
 }
@@ -102,6 +139,8 @@ fn legacy(agent: &str) -> Option<String> {
     }
 }
 pub(crate) fn configure(home: &Path, remove: bool) -> Result<u8> {
+    let changes = plans(home, remove)?;
+    let mut created = false;
     let base = home.join(".local/share/agent-cargo");
     let link = base.join("bin/cargo");
     if !remove {
@@ -113,12 +152,18 @@ pub(crate) fn configure(home: &Path, remove: bool) -> Result<u8> {
         App::load()?;
         match fs::read_link(&link) {
             Ok(p) if p == Path::new(LINK) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => symlink(LINK, &link)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                symlink(LINK, &link)?;
+                created = true
+            }
             _ => return Err(Error::other("unexpected Cargo shim; refusing to overwrite")),
         }
     }
-    for (path, agent) in FILES {
-        edit(&home.join(path), agent, remove)?
+    if let Err(e) = apply(&changes) {
+        if created {
+            fs::remove_file(&link)?;
+        }
+        return Err(e);
     }
     if remove {
         if fs::read_link(&link).is_ok_and(|p| p == Path::new(LINK)) {

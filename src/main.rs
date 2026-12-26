@@ -104,9 +104,19 @@ fn age(p: &Path) -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+fn home_dir() -> Result<PathBuf> {
+    let home = PathBuf::from(env::var_os("HOME").ok_or(Error::other("missing HOME"))?);
+    if !home.is_absolute() {
+        return Err(Error::other("HOME must be absolute"));
+    }
+    Ok(home)
+}
 fn id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     format!(
-        "{}-{}",
+        "{}-{}-{}",
+        SEQUENCE.fetch_add(1, Ordering::Relaxed),
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -121,10 +131,7 @@ fn code(status: std::process::ExitStatus) -> u8 {
 }
 impl App {
     fn load() -> Result<Self> {
-        let home = PathBuf::from(env::var_os("HOME").ok_or(Error::other("missing HOME"))?);
-        if !home.is_absolute() {
-            return Err(Error::other("HOME must be absolute"));
-        }
+        let home = home_dir()?;
         let base = home.join(".local/share/agent-cargo");
         let cfg: Config =
             toml::from_str(&fs::read_to_string(base.join("config.toml"))?).map_err(Error::other)?;
