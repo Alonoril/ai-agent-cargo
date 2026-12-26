@@ -1,0 +1,33 @@
+# agent-cargo
+
+[English](README.md) · [下载](https://github.com/Alonoril/ai-agent-cargo/releases) · [MIT 许可](LICENSE)
+
+在 Mac 上让两个 Agent 同时编译 Rust。第三个任务等待任一槽位释放，项目之间复用构建缓存。手动终端和 rust-analyzer 保持原有配置。
+
+## 安装
+
+适用于 Apple Silicon 和 Intel。请在 Mac 的终端执行以下命令。安装程序会下载最新发布版，用同一发布中的 SHA256 清单验证文件，无需 sudo。执行前请确认你信任该仓库，可先查看[安装脚本](scripts/install.sh)。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Alonoril/ai-agent-cargo/main/scripts/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
+agent-cargo doctor
+```
+
+如果新终端找不到命令，请把 export 那一行加入 Shell 启动配置。构建需要 rustup 提供的 `~/.cargo/bin/cargo`。使用 RTK 的规则和示例还需要安装 rtk。安装脚本不会代装 Rust 或 RTK。
+
+```sh
+agent-cargo run codex rtk cargo check
+agent-cargo run gemini rtk cargo test
+agent-cargo run antigravity rtk cargo clippy
+agent-cargo run claude cargo build
+agent-cargo status --sizes
+```
+
+## 运行与维护
+
+- 入口在 `~/.local/bin`。只有 run 启动的命令才会使用受管 Cargo。直接使用绝对路径或重置 PATH 会绕过调度。
+- 首次安装和 `agent-cargo setup` 会先备份已有的 `~/.codex/AGENTS.md`、`~/.gemini/GEMINI.md`（与 Antigravity 共享）和 `~/.claude/CLAUDE.md`，再写入带标记的规则。规则允许工具缺失时从本仓库自动安装。更新后请开启新会话。新增 Agent 后可以再次执行 setup。
+- 在 `~/.local/share/agent-cargo/config.toml` 修改[默认配置](config.toml)。默认两个槽位，每个槽位使用 8 个 Cargo 编译任务。主槽位复用 `~/.rust_target`。工具探测原生 debug 和 release 锁，其他进程仍可能在探测后抢占。请勿把个人文件放进备用槽位。
+- 前台命令退出时清理 `~/agents-tmp/<agent>/` 下的本次任务目录，交付文件请提前移出。后续运行回收超过 24 小时且未被占用的受管临时目录，以及闲置 7 天的备用缓存。空间低于 60 GiB 时回收空闲备用缓存，若仍低于阈值则只使用主槽位。低于 30 GiB 时暂停新构建。主缓存始终保留。
+- 每 24 小时最多检查一次新版本，断网可继续使用。执行 `agent-cargo update` 更新，执行 `agent-cargo --version` 查看版本。`agent-cargo uninstall` 删除已安装的命令、Cargo 包装入口和受管规则，保留配置、备份和缓存。

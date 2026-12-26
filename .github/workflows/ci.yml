@@ -1,0 +1,43 @@
+name: macOS checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify toolchain and tests
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Build and test installer
+        run: |
+          cargo build --locked --release
+          TMPDIR="$RUNNER_TEMP" bash tests/install.sh target/release/agent-cargo
+          cp target/release/agent-cargo "agent-cargo-$(uname -m)-apple-darwin"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.arch }}
+          path: agent-cargo-*-apple-darwin
+          if-no-files-found: error

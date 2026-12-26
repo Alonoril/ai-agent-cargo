@@ -1,0 +1,13 @@
+[pool]
+root = "~/.rust_target"
+slots = 2
+jobs_per_agent = 8
+prefer_previous_slot = true
+
+[disk]
+disable_spare_below_gib = 60
+pause_build_below_gib = 30
+
+[cleanup]
+enabled = true
+spare_max_idle_days = 7
