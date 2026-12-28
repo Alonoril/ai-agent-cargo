@@ -173,7 +173,10 @@ impl App {
         match args.first().and_then(|v| v.to_str()) {
             Some("status") => self.status(args.get(1).is_some_and(|s| s == "--sizes")),
             Some("prioritize") if args.len() == 2 => {
-                queue::Queue::lock(&self.state)?.prioritize(&args[1].to_string_lossy())
+                let message =
+                    queue::Queue::lock(&self.state)?.prioritize(&args[1].to_string_lossy())?;
+                println!("{message}");
+                Ok(0)
             }
             Some("run") if args.len() >= 3 => {
                 self.run(args[1].to_str().unwrap_or_default(), &args[2..])

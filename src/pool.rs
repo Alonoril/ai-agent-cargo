@@ -150,37 +150,39 @@ impl App {
         let mut waiting = None;
         let mut reported = false;
         loop {
-            if waiting.is_some() {
-                // Editors may briefly leave the file empty or incomplete on save.
-                match Config::read(&self.base) {
-                    Ok(cfg) => {
-                        self.cfg = cfg;
-                        reported = false;
-                    }
-                    Err(e) => {
-                        if !reported {
-                            eprintln!("agent-cargo: waiting for valid config: {e}");
-                            reported = true;
-                        }
-                        sleep(Duration::from_millis(250));
-                        continue;
-                    }
+            let queue = Queue::lock(&self.state)?;
+            // Read after acquiring the gate. Config saves may briefly expose
+            // incomplete files. Keep an existing ticket until the config is valid.
+            match Config::read(&self.base) {
+                Ok(cfg) => {
+                    self.cfg = cfg;
+                    reported = false;
                 }
+                Err(e) if waiting.is_some() => {
+                    drop(queue);
+                    if !reported {
+                        eprintln!("agent-cargo: waiting for valid config: {e}");
+                        reported = true;
+                    }
+                    sleep(Duration::from_millis(250));
+                    continue;
+                }
+                Err(e) => return Err(e),
             }
-            let gib = free(&self.root)?;
-            let count = self.capacity(gib)?;
+            let count = self.capacity(free(&self.root)?)?;
+            if queue.is_turn(waiting.as_ref())
+                && let Some(slot) = self.claim(preferred, count, who)?
             {
-                let queue = Queue::lock(&self.state)?;
-                if queue.is_turn(waiting.as_ref())
-                    && let Some(slot) = self.claim(preferred, count, who)?
-                {
-                    drop(waiting);
-                    return Ok(slot);
-                }
-                if waiting.is_none() {
-                    waiting = Some(queue.enroll(&self.state, who)?);
-                    eprintln!("agent-cargo: waiting for a free slot ({count} enabled)");
-                }
+                drop(waiting);
+                return Ok(slot);
+            }
+            let first = waiting.is_none();
+            if first {
+                waiting = Some(queue.enroll(&self.state, who)?);
+            }
+            drop(queue);
+            if first {
+                eprintln!("agent-cargo: waiting for a free slot ({count} enabled)");
             }
             sleep(Duration::from_millis(250));
         }
@@ -297,13 +299,14 @@ impl App {
                 du.arg("-sh").arg(&p).status()?;
             }
         }
-        Queue::lock(&self.state)?.show()?;
+        let listing = Queue::lock(&self.state)?.listing()?;
+        print!("{listing}");
         // Old processes have no queue protocol and can only see their startup slots.
         for entry in fs::read_dir(&self.state)? {
             let p = entry?.path();
             if p.file_name().is_some_and(|v| {
                 v.to_string_lossy().starts_with("wait-")
-                    && !v.to_string_lossy().starts_with("wait-v2-")
+                    && !v.to_string_lossy().starts_with(queue::PREFIX)
             }) && let Ok(lock) = acquire(&p, false)
             {
                 if lock.is_some() && age(&p) > 5 {

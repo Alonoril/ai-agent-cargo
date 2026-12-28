@@ -1,6 +1,8 @@
 use super::*;
 use std::io::Read;
 
+pub(super) const PREFIX: &str = "wait-v2-";
+
 // The gate serializes enrollment, promotion and the final slot claim. A ticket's
 // separate lease lives across sleeps, so a crashed waiter cannot block the queue.
 pub(super) struct Queue {
@@ -23,7 +25,7 @@ impl Drop for Ticket {
 struct Entry {
     path: PathBuf,
     pid: u32,
-    time: u128,
+    sequence: u64,
     promoted: bool,
 }
 
@@ -39,13 +41,13 @@ impl Queue {
             let item = item?;
             let name = item.file_name();
             let Some(name) = name.to_str() else { continue };
-            let Some(key) = name.strip_prefix("wait-v2-") else {
+            let Some(key) = name.strip_prefix(PREFIX) else {
                 continue;
             };
-            let Some((pid, time)) = key.split_once('-') else {
+            let Some((pid, sequence)) = key.split_once('-') else {
                 continue;
             };
-            let (Ok(pid), Ok(time)) = (pid.parse(), time.parse()) else {
+            let (Ok(pid), Ok(sequence)) = (pid.parse(), sequence.parse()) else {
                 continue;
             };
             let path = item.path();
@@ -53,7 +55,7 @@ impl Queue {
                 Ok(None) => entries.push(Entry {
                     path,
                     pid,
-                    time,
+                    sequence,
                     promoted: name == selected,
                 }),
                 Ok(Some(_)) => {
@@ -63,7 +65,7 @@ impl Queue {
                 Err(e) => return Err(e),
             }
         }
-        entries.sort_by_key(|e| (!e.promoted, e.time, e.pid));
+        entries.sort_by_key(|e| (!e.promoted, e.sequence, e.pid));
         if !selected.is_empty() && !entries.iter().any(|e| e.promoted) {
             write(&priority, "")?;
         }
@@ -75,11 +77,16 @@ impl Queue {
     }
 
     pub(super) fn enroll(&self, state: &Path, who: &str) -> Result<Ticket> {
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(Error::other)?
-            .as_nanos();
-        let path = state.join(format!("wait-v2-{}-{time}", std::process::id()));
+        // The gate orders registrations even if the wall clock moves backwards.
+        let sequence = self
+            .entries
+            .iter()
+            .map(|e| e.sequence)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| Error::other("queue sequence overflow"))?;
+        let path = state.join(format!("{PREFIX}{}-{sequence}", std::process::id()));
         let mut file = File::create_new(&path)?;
         file.lock()?;
         file.write_all(who.as_bytes())?;
@@ -92,11 +99,10 @@ impl Queue {
             .is_none_or(|first| ticket.is_some_and(|t| t.path == first.path))
     }
 
-    pub(super) fn prioritize(&self, target: &str) -> Result<u8> {
+    pub(super) fn prioritize(&self, target: &str) -> Result<String> {
         if target == "--clear" {
             write(&self.priority, "")?;
-            println!("Priority cleared");
-            return Ok(0);
+            return Ok("Priority cleared".to_owned());
         }
         let pid = target
             .parse::<u32>()
@@ -114,17 +120,17 @@ impl Queue {
             .and_then(|n| n.to_str())
             .ok_or_else(|| Error::other("invalid queue ticket"))?;
         write(&self.priority, key)?;
-        println!("Next in queue: pid={pid}");
-        Ok(0)
+        Ok(format!("Next in queue: pid={pid}"))
     }
 
-    pub(super) fn show(&self) -> Result<()> {
+    pub(super) fn listing(&self) -> Result<String> {
+        let mut listing = String::new();
         for e in &self.entries {
             let mut who = String::new();
             open(&e.path, false)?.read_to_string(&mut who)?;
             let flag = if e.promoted { " PRIORITY" } else { "" };
-            println!("Waiting {who}  {}s{flag}", age(&e.path));
+            listing.push_str(&format!("Waiting {who}  {}s{flag}\n", age(&e.path)));
         }
-        Ok(())
+        Ok(listing)
     }
 }
