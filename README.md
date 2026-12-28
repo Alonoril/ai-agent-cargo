@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Releases](https://github.com/Alonoril/ai-agent-cargo/releases) · [MIT](LICENSE)
 
-Run two Rust builds at once on a Mac without giving every agent a permanent target directory. A third build waits for a free slot. Ordinary terminals and rust-analyzer keep their existing Cargo settings.
+By default, run two Rust builds at once on a Mac without giving every agent a permanent target directory. A third build waits for a free slot. Ordinary terminals and rust-analyzer keep their existing Cargo settings.
 
 ## Install on Apple Silicon or Intel
 
@@ -23,6 +23,14 @@ agent-cargo run antigravity rtk cargo clippy
 agent-cargo run claude cargo build
 agent-cargo status --sizes
 ```
+
+## Manage the queue
+
+Find a waiting PID in `agent-cargo status`. For example, for `Waiting ... pid=12345`, run `agent-cargo prioritize 12345`. The entry marked `PRIORITY` gets first choice of the next available slot without interrupting running builds. Selecting another PID replaces the choice. Use `agent-cargo prioritize --clear` to cancel it. Priority expires when the request starts or exits. Other requests run in arrival order.
+
+Waiting processes reload the configuration. Increasing `slots` makes the new slots and current `jobs_per_agent` available to the queue. Reducing capacity leaves existing builds running. Queued requests wait out incomplete configuration writes. Disk limits still apply.
+
+Waiters started by older versions appear as `LEGACY`. They compete independently for the slots they knew at launch and cannot be prioritized. Let them finish normally.
 
 ## What changes
 

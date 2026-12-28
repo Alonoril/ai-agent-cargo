@@ -15,6 +15,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 mod pool;
+mod queue;
 mod scratch;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,10 +130,8 @@ fn code(status: std::process::ExitStatus) -> u8 {
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)) as u8
 }
-impl App {
-    fn load() -> Result<Self> {
-        let home = home_dir()?;
-        let base = home.join(".local/share/agent-cargo");
+impl Config {
+    fn read(base: &Path) -> Result<Self> {
         let cfg: Config =
             toml::from_str(&fs::read_to_string(base.join("config.toml"))?).map_err(Error::other)?;
         if cfg.pool.root != "~/.rust_target"
@@ -143,6 +142,14 @@ impl App {
         {
             return Err(Error::other("invalid pool configuration"));
         }
+        Ok(cfg)
+    }
+}
+impl App {
+    fn load() -> Result<Self> {
+        let home = home_dir()?;
+        let base = home.join(".local/share/agent-cargo");
+        let cfg = Config::read(&base)?;
         let root = home.join(".rust_target");
         let state = root.join(".agent-cargo");
         for p in [&root, &state, &home.join("agents-tmp")] {
@@ -156,7 +163,7 @@ impl App {
             cfg,
         })
     }
-    fn start(&self) -> Result<u8> {
+    fn start(mut self) -> Result<u8> {
         let mut args = env::args_os();
         let exe = args.next().unwrap_or_default();
         let args: Vec<_> = args.collect();
@@ -165,11 +172,14 @@ impl App {
         }
         match args.first().and_then(|v| v.to_str()) {
             Some("status") => self.status(args.get(1).is_some_and(|s| s == "--sizes")),
+            Some("prioritize") if args.len() == 2 => {
+                queue::Queue::lock(&self.state)?.prioritize(&args[1].to_string_lossy())
+            }
             Some("run") if args.len() >= 3 => {
                 self.run(args[1].to_str().unwrap_or_default(), &args[2..])
             }
             _ => Err(Error::other(
-                "usage: agent-cargo status [--sizes] | run codex|gemini|antigravity|claude COMMAND [ARGS...]",
+                "usage: agent-cargo status [--sizes] | prioritize <PID> | prioritize --clear | run codex|gemini|antigravity|claude COMMAND [ARGS...]",
             )),
         }
     }

@@ -101,7 +101,7 @@ pub(super) fn dispatch() -> Result<u8> {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "agent-cargo run <codex|gemini|antigravity|claude> COMMAND ...\nagent-cargo status [--sizes] | doctor | setup | update | uninstall | --version"
+                    "agent-cargo run <codex|gemini|antigravity|claude> COMMAND ...\nagent-cargo status [--sizes] | prioritize <PID> | prioritize --clear | doctor | setup | update | uninstall | --version"
                 );
                 return Ok(0);
             }

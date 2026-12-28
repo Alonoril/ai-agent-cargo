@@ -2,7 +2,7 @@
 
 [English](README.md) · [下载](https://github.com/Alonoril/ai-agent-cargo/releases) · [MIT 许可](LICENSE)
 
-在 Mac 上让两个 Agent 同时编译 Rust。第三个任务等待任一槽位释放，项目之间复用构建缓存。手动终端和 rust-analyzer 保持原有配置。
+默认在 Mac 上让两个 Agent 同时编译 Rust。第三个任务等待任一槽位释放，项目之间复用构建缓存。手动终端和 rust-analyzer 保持原有配置。
 
 ## 安装
 
@@ -23,6 +23,14 @@ agent-cargo run antigravity rtk cargo clippy
 agent-cargo run claude cargo build
 agent-cargo status --sizes
 ```
+
+## 管理等待队列
+
+用 `agent-cargo status` 查看等待中的 PID。例如，若目标行显示 `Waiting ... pid=12345`，执行 `agent-cargo prioritize 12345`。标有 `PRIORITY` 的任务优先获得下一个可用槽，不会打断正在编译的任务。再次指定另一个 PID 会替换之前的选择，执行 `agent-cargo prioritize --clear` 可取消。任务获槽或退出后优先权自动失效，其余任务按入队顺序运行。
+
+等待中的新版进程会重新读取配置。增加 `slots` 后，已排队的请求可使用新增槽位及最新的 `jobs_per_agent`。缩减槽数不会终止在途构建。保存期间配置无效时，已排队的请求会等待配置恢复。磁盘保护仍然生效。
+
+升级前已在等待的旧版进程标为 `LEGACY`。这些进程保留启动时的配置，独立竞争原有槽位，不参与新版排序，无法用 `prioritize` 提权。让它们自然结束即可。
 
 ## 运行与维护
 

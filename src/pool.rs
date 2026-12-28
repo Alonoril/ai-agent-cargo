@@ -1,4 +1,5 @@
 use super::*;
+use crate::queue::Queue;
 use std::{
     ffi::OsString,
     hash::{DefaultHasher, Hash, Hasher},
@@ -76,12 +77,6 @@ fn key(args: &[OsString]) -> Result<(String, String)> {
             .into_owned(),
     ))
 }
-struct Wait(PathBuf);
-impl Drop for Wait {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
 impl App {
     fn slot(&self, i: usize) -> PathBuf {
         if i == 0 {
@@ -151,47 +146,64 @@ impl App {
             self.cfg.pool.slots
         })
     }
-    fn reserve(&self, preferred: usize, who: &str) -> Result<(usize, File)> {
+    fn reserve(&mut self, preferred: usize, who: &str) -> Result<(usize, File)> {
         let mut waiting = None;
-        for item in fs::read_dir(&self.state)? {
-            let p = item?.path();
-            if p.file_name()
-                .is_some_and(|v| v.to_string_lossy().starts_with("wait-"))
-                && age(&p) > 5
-                && let Ok(Some(_lock)) = acquire(&p, false)
-            {
-                let _ = fs::remove_file(p);
-            }
-        }
+        let mut reported = false;
         loop {
+            if waiting.is_some() {
+                // Editors may briefly leave the file empty or incomplete on save.
+                match Config::read(&self.base) {
+                    Ok(cfg) => {
+                        self.cfg = cfg;
+                        reported = false;
+                    }
+                    Err(e) => {
+                        if !reported {
+                            eprintln!("agent-cargo: waiting for valid config: {e}");
+                            reported = true;
+                        }
+                        sleep(Duration::from_millis(250));
+                        continue;
+                    }
+                }
+            }
             let gib = free(&self.root)?;
             let count = self.capacity(gib)?;
-            let first = if preferred < count { preferred } else { 0 };
-            for i in std::iter::once(first).chain((0..count).filter(|n| *n != first)) {
-                let Some(lease) = acquire(&self.lock(i), true)? else {
-                    continue;
-                };
-                if i != 0 {
-                    self.spare(i, true)?;
+            {
+                let queue = Queue::lock(&self.state)?;
+                if queue.is_turn(waiting.as_ref())
+                    && let Some(slot) = self.claim(preferred, count, who)?
+                {
+                    drop(waiting);
+                    return Ok(slot);
                 }
-                if busy(&self.slot(i))? {
-                    continue;
+                if waiting.is_none() {
+                    waiting = Some(queue.enroll(&self.state, who)?);
+                    eprintln!("agent-cargo: waiting for a free slot ({count} enabled)");
                 }
-                write(&self.last(i), who)?;
-                return Ok((i, lease));
-            }
-            if waiting.is_none() {
-                let p = self.state.join(format!("wait-{}", id()));
-                let mut f = File::create_new(&p)?;
-                f.lock()?;
-                f.write_all(who.as_bytes())?;
-                waiting = Some((Wait(p), f));
-                eprintln!("agent-cargo: waiting for a free slot ({count} enabled)");
             }
             sleep(Duration::from_millis(250));
         }
     }
-    pub(super) fn cargo(&self, args: &[OsString]) -> Result<u8> {
+
+    fn claim(&self, preferred: usize, count: usize, who: &str) -> Result<Option<(usize, File)>> {
+        let first = if preferred < count { preferred } else { 0 };
+        for i in std::iter::once(first).chain((0..count).filter(|n| *n != first)) {
+            let Some(lease) = acquire(&self.lock(i), true)? else {
+                continue;
+            };
+            if i != 0 {
+                self.spare(i, true)?;
+            }
+            if busy(&self.slot(i))? {
+                continue;
+            }
+            write(&self.last(i), who)?;
+            return Ok(Some((i, lease)));
+        }
+        Ok(None)
+    }
+    pub(super) fn cargo(&mut self, args: &[OsString]) -> Result<u8> {
         let mut cmd = Command::new(self.home.join(".cargo/bin/cargo"));
         cmd.args(args);
         let opts: Vec<_> = args
@@ -285,17 +297,20 @@ impl App {
                 du.arg("-sh").arg(&p).status()?;
             }
         }
+        Queue::lock(&self.state)?.show()?;
+        // Old processes have no queue protocol and can only see their startup slots.
         for entry in fs::read_dir(&self.state)? {
             let p = entry?.path();
-            if p.file_name()
-                .is_some_and(|v| v.to_string_lossy().starts_with("wait-"))
-                && let Ok(lock) = acquire(&p, false)
+            if p.file_name().is_some_and(|v| {
+                v.to_string_lossy().starts_with("wait-")
+                    && !v.to_string_lossy().starts_with("wait-v2-")
+            }) && let Ok(lock) = acquire(&p, false)
             {
                 if lock.is_some() && age(&p) > 5 {
                     let _ = fs::remove_file(&p);
                 } else {
                     println!(
-                        "Waiting {}  {}s",
+                        "Waiting {}  {}s LEGACY",
                         fs::read_to_string(&p).unwrap_or_default(),
                         age(&p)
                     )
