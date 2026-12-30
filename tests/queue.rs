@@ -99,7 +99,7 @@ while [ ! -f "$HOME/$1.release" ]; do sleep 0.05; done
     }
 }
 
-fn until(ok: impl Fn() -> bool) {
+fn until(mut ok: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ok() {
         assert!(
@@ -220,4 +220,82 @@ fn legacy_waiter_is_visible_but_cannot_receive_priority() {
             .any(|line| line.contains("pid=12345 ") && line.contains("LEGACY"))
     );
     assert!(!pool.prioritize("12345"));
+}
+
+#[test]
+fn immediate_mode_starts_if_available_and_exits_if_slot_is_busy() {
+    let mut pool = Pool::new("immediate");
+    let config = pool.home.join(".local/share/agent-cargo/config.toml");
+    let raw = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        raw.replace("[pool]", "[pool]\nscheduling = \"immediate\""),
+    )
+    .unwrap();
+
+    let holder = pool.launch("a");
+    assert!(
+        pool.started("a")
+            .starts_with(&pool.home.join(".rust_target").display().to_string())
+    );
+    pool.launch("b");
+    let mut result = None;
+    until(|| {
+        result = pool.children[1].try_wait().unwrap();
+        result.is_some()
+    });
+    assert!(!result.unwrap().success());
+    assert!(!pool.home.join("b.started").exists());
+    assert!(pool.children[0].try_wait().unwrap().is_none());
+    let status = pool.status();
+    assert!(status.contains(&format!("pid={holder} ")));
+    assert!(!status.contains("Waiting "));
+}
+
+#[test]
+fn immediate_mode_preserves_disk_limits_and_existing_leases() {
+    let mut pool = Pool::new("immediate-disk");
+    pool.configure(2, 2);
+    let path = pool.home.join(".local/share/agent-cargo/config.toml");
+    let config = fs::read_to_string(&path)
+        .unwrap()
+        .replace("[pool]", "[pool]\nscheduling = \"immediate\"");
+    fs::write(&path, &config).unwrap();
+    pool.launch("a");
+    assert!(pool.started("a").contains("/.rust_target "));
+    let spare_pid = pool.launch("b");
+    let spare = pool.started("b");
+    assert!(spare.ends_with("/slot-1 1\n") || spare.ends_with("/slot-1 2\n"));
+    assert!(pool.status().contains("immediate; 2/2 slots enabled"));
+
+    let restricted = config.replace(
+        "disable_spare_below_gib = 0",
+        "disable_spare_below_gib = 1000000000",
+    );
+    fs::write(&path, &restricted).unwrap();
+    pool.launch("c");
+    until(|| pool.children[2].try_wait().unwrap().is_some());
+    assert!(!pool.children[2].wait().unwrap().success());
+    assert!(!pool.home.join("c.started").exists());
+    let status = pool.status();
+    assert!(status.contains("immediate; 1/2 slots enabled"));
+    assert!(status.lines().any(|line| line.starts_with("Slot 1  BUSY")
+        && line.contains(&format!("pid={spare_pid} "))
+        && line.contains("DISABLED for new builds")));
+
+    fs::write(
+        &path,
+        restricted.replace(
+            "pause_build_below_gib = 0",
+            "pause_build_below_gib = 1000000000",
+        ),
+    )
+    .unwrap();
+    pool.release("a");
+    pool.children[0].wait().unwrap();
+    pool.launch("d");
+    until(|| pool.children[3].try_wait().unwrap().is_some());
+    assert!(!pool.children[3].wait().unwrap().success());
+    assert!(!pool.home.join("d.started").exists());
+    assert!(pool.status().contains("immediate; 0/2 slots enabled"));
 }

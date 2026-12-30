@@ -26,6 +26,10 @@ agent-cargo status --sizes
 
 ## 管理等待队列
 
+要启用即时调度，在本机配置的 `[pool]` 中设置 `scheduling = "immediate"` 和 `jobs_per_agent = 20`。有可用槽位就启动构建，槽位全忙时立即报错。启动前采样 150 毫秒，按空闲逻辑核估算默认 jobs，最低为 1，上限为 `jobs_per_agent`。显式传入 Cargo 的 `--jobs` 仍然有效。两种模式都遵循磁盘保护和槽位锁。`status` 会显示当前模式和磁盘允许使用的槽位数。
+
+默认 `scheduling = "queued"`，按入队顺序调度，支持手动指定优先级。
+
 用 `agent-cargo status` 查看等待中的 PID。例如，若目标行显示 `Waiting ... pid=12345`，执行 `agent-cargo prioritize 12345`。标有 `PRIORITY` 的任务优先获得下一个可用槽，不会打断正在编译的任务。再次指定另一个 PID 会替换之前的选择，执行 `agent-cargo prioritize --clear` 可取消。任务获槽或退出后优先权自动失效，其余任务按入队顺序运行。
 
 等待中的新版进程会重新读取配置。增加 `slots` 后，已排队的请求可使用新增槽位及最新的 `jobs_per_agent`。缩减槽数不会终止在途构建。保存期间配置无效时，已排队的请求会等待配置恢复。磁盘保护仍然生效。

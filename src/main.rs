@@ -14,6 +14,7 @@ use std::{
     process::{Command, ExitCode},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+mod cpu;
 mod pool;
 mod queue;
 mod scratch;
@@ -31,6 +32,15 @@ struct Pool {
     slots: usize,
     jobs_per_agent: usize,
     prefer_previous_slot: bool,
+    #[serde(default)]
+    scheduling: Scheduling,
+}
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Scheduling {
+    #[default]
+    Queued,
+    Immediate,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

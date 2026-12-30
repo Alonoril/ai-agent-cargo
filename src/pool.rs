@@ -147,6 +147,15 @@ impl App {
         })
     }
     fn reserve(&mut self, preferred: usize, who: &str) -> Result<(usize, File)> {
+        if self.cfg.pool.scheduling == Scheduling::Immediate {
+            let count = self.capacity(free(&self.root)?)?;
+            return self.claim(preferred, count, who)?.ok_or_else(|| {
+                Error::new(
+                    io::ErrorKind::WouldBlock,
+                    format!("all {count} eligible build slots are busy; see agent-cargo status"),
+                )
+            });
+        }
         let mut waiting = None;
         let mut reported = false;
         loop {
@@ -262,11 +271,20 @@ impl App {
         let (i, lease) = self.reserve(preferred, &who)?;
         inherit(&lease)?;
         let target = self.slot(i);
+        let limit = self.cfg.pool.jobs_per_agent;
+        let jobs = match self.cfg.pool.scheduling {
+            Scheduling::Queued => limit,
+            Scheduling::Immediate => {
+                let jobs = cpu::available_jobs(limit);
+                eprintln!("agent-cargo: slot {i}, default Cargo jobs {jobs}");
+                jobs
+            }
+        };
         let status = cmd
             .env("AGENT_CARGO_ACTIVE", "1")
             .env("CARGO_TARGET_DIR", &target)
             .env("CARGO_BUILD_BUILD_DIR", &target)
-            .env("CARGO_BUILD_JOBS", self.cfg.pool.jobs_per_agent.to_string())
+            .env("CARGO_BUILD_JOBS", jobs.to_string())
             .status()?;
         write(&self.last(i), &who)?;
         if status.success() && self.cfg.pool.prefer_previous_slot {
@@ -275,7 +293,17 @@ impl App {
         Ok(code(status))
     }
     pub(super) fn status(&self, sizes: bool) -> Result<u8> {
-        println!("Disk free: {} GiB", free(&self.root)?);
+        let gib = free(&self.root)?;
+        let eligible = self.capacity(gib).unwrap_or(0);
+        let scheduling = match self.cfg.pool.scheduling {
+            Scheduling::Queued => "queued",
+            Scheduling::Immediate => "immediate",
+        };
+        println!("Disk free: {gib} GiB");
+        println!(
+            "Scheduling: {scheduling}; {eligible}/{} slots enabled for new builds",
+            self.cfg.pool.slots
+        );
         for i in 0..self.cfg.pool.slots {
             let p = self.slot(i);
             let info = self.last(i);
@@ -290,7 +318,12 @@ impl App {
             } else {
                 "IDLE".into()
             };
-            println!("Slot {i}  {label}  {}", p.display());
+            let disabled = if i >= eligible {
+                "  DISABLED for new builds"
+            } else {
+                ""
+            };
+            println!("Slot {i}  {label}  {}{disabled}", p.display());
             if sizes && p.is_dir() {
                 let mut du = Command::new("/usr/bin/du");
                 if i == 0 {

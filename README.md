@@ -26,6 +26,10 @@ agent-cargo status --sizes
 
 ## Manage the queue
 
+For immediate scheduling, set `scheduling = "immediate"` and `jobs_per_agent = 20` under `[pool]` in the local config. An eligible free slot starts the build. If all eligible slots are busy, the command exits with an error. The runner samples CPU idle time for 150 ms at launch and sets the default Cargo jobs to the estimated idle logical cores, with a minimum of one and a maximum of `jobs_per_agent`. Cargo's explicit `--jobs` still applies. Disk limits and slot leases apply in both modes. Status shows the active mode and how many slots disk policy allows.
+
+The default `scheduling = "queued"` mode uses FIFO and optional priority.
+
 Find a waiting PID in `agent-cargo status`. For example, for `Waiting ... pid=12345`, run `agent-cargo prioritize 12345`. The entry marked `PRIORITY` gets first choice of the next available slot without interrupting running builds. Selecting another PID replaces the choice. Use `agent-cargo prioritize --clear` to cancel it. Priority expires when the request starts or exits. Other requests run in arrival order.
 
 Waiting processes reload the configuration. Increasing `slots` makes the new slots and current `jobs_per_agent` available to the queue. Reducing capacity leaves existing builds running. Queued requests wait out incomplete configuration writes. Disk limits still apply.
