@@ -30,6 +30,8 @@ For immediate scheduling, set `scheduling = "immediate"` and `jobs_per_agent = 2
 
 The default `scheduling = "queued"` mode uses FIFO and optional priority.
 
+When enabling immediate scheduling, let waiters from older binaries finish first so they can still read their configuration. Any requests already queued in the current version keep their tickets. New immediate requests can claim a slot before them.
+
 Find a waiting PID in `agent-cargo status`. For example, for `Waiting ... pid=12345`, run `agent-cargo prioritize 12345`. The entry marked `PRIORITY` gets first choice of the next available slot without interrupting running builds. Selecting another PID replaces the choice. Use `agent-cargo prioritize --clear` to cancel it. Priority expires when the request starts or exits. Other requests run in arrival order.
 
 Waiting processes reload the configuration. Increasing `slots` makes the new slots and current `jobs_per_agent` available to the queue. Reducing capacity leaves existing builds running. Queued requests wait out incomplete configuration writes. Disk limits still apply.

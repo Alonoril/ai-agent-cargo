@@ -43,11 +43,19 @@ while [ ! -f "$HOME/$1.release" ]; do sleep 0.05; done
             .replace("jobs_per_agent = 8", &format!("jobs_per_agent = {jobs}"))
             .replace("= 60", "= 0")
             .replace("= 30", "= 0");
-        fs::write(
-            self.home.join(".local/share/agent-cargo/config.toml"),
-            config,
-        )
-        .unwrap();
+        fs::write(self.config_path(), config).unwrap();
+    }
+
+    fn config_path(&self) -> PathBuf {
+        self.home.join(".local/share/agent-cargo/config.toml")
+    }
+
+    fn enable_immediate(&self) {
+        let path = self.config_path();
+        let config = fs::read_to_string(&path)
+            .unwrap()
+            .replace("[pool]", "[pool]\nscheduling = \"immediate\"");
+        fs::write(&path, config).unwrap();
     }
 
     fn command(&self) -> Command {
@@ -225,13 +233,7 @@ fn legacy_waiter_is_visible_but_cannot_receive_priority() {
 #[test]
 fn immediate_mode_starts_if_available_and_exits_if_slot_is_busy() {
     let mut pool = Pool::new("immediate");
-    let config = pool.home.join(".local/share/agent-cargo/config.toml");
-    let raw = fs::read_to_string(&config).unwrap();
-    fs::write(
-        &config,
-        raw.replace("[pool]", "[pool]\nscheduling = \"immediate\""),
-    )
-    .unwrap();
+    pool.enable_immediate();
 
     let holder = pool.launch("a");
     assert!(
@@ -256,11 +258,8 @@ fn immediate_mode_starts_if_available_and_exits_if_slot_is_busy() {
 fn immediate_mode_preserves_disk_limits_and_existing_leases() {
     let mut pool = Pool::new("immediate-disk");
     pool.configure(2, 2);
-    let path = pool.home.join(".local/share/agent-cargo/config.toml");
-    let config = fs::read_to_string(&path)
-        .unwrap()
-        .replace("[pool]", "[pool]\nscheduling = \"immediate\"");
-    fs::write(&path, &config).unwrap();
+    pool.enable_immediate();
+    let path = pool.config_path();
     pool.launch("a");
     assert!(pool.started("a").contains("/.rust_target "));
     let spare_pid = pool.launch("b");
@@ -268,20 +267,27 @@ fn immediate_mode_preserves_disk_limits_and_existing_leases() {
     assert!(spare.ends_with("/slot-1 1\n") || spare.ends_with("/slot-1 2\n"));
     assert!(pool.status().contains("immediate; 2/2 slots enabled"));
 
-    let restricted = config.replace(
-        "disable_spare_below_gib = 0",
-        "disable_spare_below_gib = 1000000000",
-    );
+    let restricted = fs::read_to_string(&path)
+        .unwrap()
+        // Keep the spare cache available on disk so rejection proves the slot limit.
+        .replace("enabled = true", "enabled = false")
+        .replace(
+            "disable_spare_below_gib = 0",
+            "disable_spare_below_gib = 1000000000",
+        );
     fs::write(&path, &restricted).unwrap();
-    pool.launch("c");
-    until(|| pool.children[2].try_wait().unwrap().is_some());
-    assert!(!pool.children[2].wait().unwrap().success());
-    assert!(!pool.home.join("c.started").exists());
     let status = pool.status();
     assert!(status.contains("immediate; 1/2 slots enabled"));
     assert!(status.lines().any(|line| line.starts_with("Slot 1  BUSY")
         && line.contains(&format!("pid={spare_pid} "))
         && line.contains("DISABLED for new builds")));
+    pool.release("b");
+    assert!(pool.children[1].wait().unwrap().success());
+    assert!(pool.home.join(".rust_target/slot-1").is_dir());
+    pool.launch("c");
+    until(|| pool.children[2].try_wait().unwrap().is_some());
+    assert!(!pool.children[2].wait().unwrap().success());
+    assert!(!pool.home.join("c.started").exists());
 
     fs::write(
         &path,

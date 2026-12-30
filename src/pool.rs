@@ -148,13 +148,7 @@ impl App {
     }
     fn reserve(&mut self, preferred: usize, who: &str) -> Result<(usize, File)> {
         if self.cfg.pool.scheduling == Scheduling::Immediate {
-            let count = self.capacity(free(&self.root)?)?;
-            return self.claim(preferred, count, who)?.ok_or_else(|| {
-                Error::new(
-                    io::ErrorKind::WouldBlock,
-                    format!("all {count} eligible build slots are busy; see agent-cargo status"),
-                )
-            });
+            return self.claim_immediate(preferred, who);
         }
         let mut waiting = None;
         let mut reported = false;
@@ -178,6 +172,10 @@ impl App {
                 }
                 Err(e) => return Err(e),
             }
+            if waiting.is_none() && self.cfg.pool.scheduling == Scheduling::Immediate {
+                drop(queue);
+                return self.claim_immediate(preferred, who);
+            }
             let count = self.capacity(free(&self.root)?)?;
             if queue.is_turn(waiting.as_ref())
                 && let Some(slot) = self.claim(preferred, count, who)?
@@ -195,6 +193,16 @@ impl App {
             }
             sleep(Duration::from_millis(250));
         }
+    }
+
+    fn claim_immediate(&self, preferred: usize, who: &str) -> Result<(usize, File)> {
+        let count = self.capacity(free(&self.root)?)?;
+        self.claim(preferred, count, who)?.ok_or_else(|| {
+            Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("all {count} eligible build slots are busy; see agent-cargo status"),
+            )
+        })
     }
 
     fn claim(&self, preferred: usize, count: usize, who: &str) -> Result<Option<(usize, File)>> {
@@ -269,17 +277,23 @@ impl App {
             std::process::id()
         );
         let (i, lease) = self.reserve(preferred, &who)?;
-        inherit(&lease)?;
-        let target = self.slot(i);
         let limit = self.cfg.pool.jobs_per_agent;
         let jobs = match self.cfg.pool.scheduling {
             Scheduling::Queued => limit,
             Scheduling::Immediate => {
                 let jobs = cpu::available_jobs(limit);
+                let count = self.capacity(free(&self.root)?)?;
+                if i >= count {
+                    return Err(Error::other(format!(
+                        "disk space fell below the spare-slot threshold before launch; slot {i} disabled"
+                    )));
+                }
                 eprintln!("agent-cargo: slot {i}, default Cargo jobs {jobs}");
                 jobs
             }
         };
+        inherit(&lease)?;
+        let target = self.slot(i);
         let status = cmd
             .env("AGENT_CARGO_ACTIVE", "1")
             .env("CARGO_TARGET_DIR", &target)
